@@ -15,7 +15,7 @@ import (
 
 var initCmd = &cobra.Command{
 	Use:   "init",
-	Short: "Initialise the configuration file",
+	Short: "Initialize the configuration file",
 	Long: `Detect the operating system and installed package manager, prompt for
 a webhook URL, and write the settings to the configuration file.`,
 	RunE: runInit,

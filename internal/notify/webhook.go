@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/ryder472/security-alarm/internal/cve"
 )
+
+// httpClient is a shared HTTP client with a sensible timeout so that
+// webhook requests never hang indefinitely.
+var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // VulnInfo is the per-vulnerability entry in the webhook payload.
 type VulnInfo struct {
@@ -44,7 +49,7 @@ func SendWebhook(url string, vulns []cve.Vulnerability) error {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}
 
-	resp, err := http.Post(url, "application/json", bytes.NewReader(body)) //nolint:noctx
+	resp, err := httpClient.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("sending webhook: %w", err)
 	}

@@ -53,7 +53,7 @@ func runDetection(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 
-	fmt.Printf("Found %d vulnerability/-ies:\n", len(vulns))
+	fmt.Printf("Found %d vulnerabilities:\n", len(vulns))
 	for _, v := range vulns {
 		fmt.Printf("  [%s] %s %s – %s\n", v.ID, v.Package.Name, v.Package.Version, v.Summary)
 	}

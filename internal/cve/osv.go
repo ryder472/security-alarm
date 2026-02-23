@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/ryder472/security-alarm/internal/pkgmanager"
 )
 
 const osvBatchURL = "https://api.osv.dev/v1/querybatch"
+
+// httpClient is a shared HTTP client with a sensible timeout so that
+// network requests never hang indefinitely.
+var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // osvEcosystemFor maps the OS string (stored in config) to the OSV ecosystem
 // identifier used by the OSV batch query API.
@@ -18,8 +23,9 @@ const osvBatchURL = "https://api.osv.dev/v1/querybatch"
 //   - "Debian" – packages installed via apt on Debian
 //   - "Ubuntu" – packages installed via apt on Ubuntu
 //
-// Homebrew does not have a dedicated OSV ecosystem; brew packages will return
-// no results from OSV but the tool will not error.
+// Returns an empty string when the OS does not map to a known OSV ecosystem
+// (e.g. "darwin" / brew). The caller should treat an empty ecosystem as a
+// signal that CVE checking is not supported and return an empty result.
 func osvEcosystemFor(os string) string {
 	switch os {
 	case "ubuntu":
@@ -27,7 +33,7 @@ func osvEcosystemFor(os string) string {
 	case "debian":
 		return "Debian"
 	default:
-		return "Debian"
+		return ""
 	}
 }
 
@@ -74,12 +80,18 @@ const batchSize = 500
 // Check queries the OSV API for vulnerabilities in the supplied package list.
 // os is the OS identifier stored in the configuration (e.g. "ubuntu", "debian").
 // Large package lists are automatically split into batches of 500.
+// When the OS does not map to a supported OSV ecosystem the function returns
+// an empty slice without error.
 func Check(packages []pkgmanager.Package, os string) ([]Vulnerability, error) {
 	if len(packages) == 0 {
 		return nil, nil
 	}
 
 	ecosystem := osvEcosystemFor(os)
+	if ecosystem == "" {
+		// OS not supported by OSV (e.g. macOS / brew); skip silently.
+		return nil, nil
+	}
 
 	var all []Vulnerability
 	for i := 0; i < len(packages); i += batchSize {
@@ -113,7 +125,7 @@ func queryOSV(packages []pkgmanager.Package, ecosystem string) ([]Vulnerability,
 		return nil, fmt.Errorf("marshaling OSV request: %w", err)
 	}
 
-	resp, err := http.Post(osvBatchURL, "application/json", bytes.NewReader(body)) //nolint:noctx
+	resp, err := httpClient.Post(osvBatchURL, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("querying OSV API: %w", err)
 	}
