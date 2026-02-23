@@ -1,0 +1,145 @@
+package cve
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/ryder472/security-alarm/internal/pkgmanager"
+)
+
+const osvBatchURL = "https://api.osv.dev/v1/querybatch"
+
+// osvEcosystemFor maps the OS string (stored in config) to the OSV ecosystem
+// identifier used by the OSV batch query API.
+//
+// Supported OSV ecosystems relevant to this tool:
+//   - "Debian" – packages installed via apt on Debian
+//   - "Ubuntu" – packages installed via apt on Ubuntu
+//
+// Homebrew does not have a dedicated OSV ecosystem; brew packages will return
+// no results from OSV but the tool will not error.
+func osvEcosystemFor(os string) string {
+	switch os {
+	case "ubuntu":
+		return "Ubuntu"
+	case "debian":
+		return "Debian"
+	default:
+		return "Debian"
+	}
+}
+
+// Vulnerability describes a single CVE/vulnerability affecting a package.
+type Vulnerability struct {
+	ID      string
+	Summary string
+	Package pkgmanager.Package
+}
+
+// ---- OSV API request / response types ----------------------------------------
+
+type osvPackage struct {
+	Name      string `json:"name"`
+	Ecosystem string `json:"ecosystem"`
+}
+
+type osvQuery struct {
+	Package osvPackage `json:"package"`
+	Version string     `json:"version,omitempty"`
+}
+
+type osvBatchRequest struct {
+	Queries []osvQuery `json:"queries"`
+}
+
+type osvVuln struct {
+	ID      string `json:"id"`
+	Summary string `json:"summary"`
+}
+
+type osvResult struct {
+	Vulns []osvVuln `json:"vulns"`
+}
+
+type osvBatchResponse struct {
+	Results []osvResult `json:"results"`
+}
+
+// ---- Public API --------------------------------------------------------------
+
+const batchSize = 500
+
+// Check queries the OSV API for vulnerabilities in the supplied package list.
+// os is the OS identifier stored in the configuration (e.g. "ubuntu", "debian").
+// Large package lists are automatically split into batches of 500.
+func Check(packages []pkgmanager.Package, os string) ([]Vulnerability, error) {
+	if len(packages) == 0 {
+		return nil, nil
+	}
+
+	ecosystem := osvEcosystemFor(os)
+
+	var all []Vulnerability
+	for i := 0; i < len(packages); i += batchSize {
+		end := i + batchSize
+		if end > len(packages) {
+			end = len(packages)
+		}
+		batch := packages[i:end]
+		vulns, err := queryOSV(batch, ecosystem)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, vulns...)
+	}
+	return all, nil
+}
+
+// queryOSV sends a single batch request for the given packages and returns
+// the matching vulnerabilities.
+func queryOSV(packages []pkgmanager.Package, ecosystem string) ([]Vulnerability, error) {
+	queries := make([]osvQuery, len(packages))
+	for i, p := range packages {
+		queries[i] = osvQuery{
+			Package: osvPackage{Name: p.Name, Ecosystem: ecosystem},
+			Version: p.Version,
+		}
+	}
+
+	body, err := json.Marshal(osvBatchRequest{Queries: queries})
+	if err != nil {
+		return nil, fmt.Errorf("marshaling OSV request: %w", err)
+	}
+
+	resp, err := http.Post(osvBatchURL, "application/json", bytes.NewReader(body)) //nolint:noctx
+	if err != nil {
+		return nil, fmt.Errorf("querying OSV API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("OSV API returned HTTP %d", resp.StatusCode)
+	}
+
+	var batchResp osvBatchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&batchResp); err != nil {
+		return nil, fmt.Errorf("decoding OSV response: %w", err)
+	}
+
+	var vulns []Vulnerability
+	for i, result := range batchResp.Results {
+		if i >= len(packages) {
+			break
+		}
+		for _, v := range result.Vulns {
+			vulns = append(vulns, Vulnerability{
+				ID:      v.ID,
+				Summary: v.Summary,
+				Package: packages[i],
+			})
+		}
+	}
+	return vulns, nil
+}

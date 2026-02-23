@@ -1,0 +1,57 @@
+package notify
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/ryder472/security-alarm/internal/cve"
+)
+
+// VulnInfo is the per-vulnerability entry in the webhook payload.
+type VulnInfo struct {
+	PackageName    string `json:"package_name"`
+	PackageVersion string `json:"package_version"`
+	CVEID          string `json:"cve_id"`
+	Summary        string `json:"summary"`
+}
+
+// Payload is the JSON body sent to the webhook URL.
+type Payload struct {
+	Vulnerabilities []VulnInfo `json:"vulnerabilities"`
+}
+
+// SendWebhook POSTs a JSON payload containing all discovered vulnerabilities to
+// the given webhook URL. It is a no-op when vulns is empty.
+func SendWebhook(url string, vulns []cve.Vulnerability) error {
+	if len(vulns) == 0 {
+		return nil
+	}
+
+	infos := make([]VulnInfo, len(vulns))
+	for i, v := range vulns {
+		infos[i] = VulnInfo{
+			PackageName:    v.Package.Name,
+			PackageVersion: v.Package.Version,
+			CVEID:          v.ID,
+			Summary:        v.Summary,
+		}
+	}
+
+	body, err := json.Marshal(Payload{Vulnerabilities: infos})
+	if err != nil {
+		return fmt.Errorf("marshaling webhook payload: %w", err)
+	}
+
+	resp, err := http.Post(url, "application/json", bytes.NewReader(body)) //nolint:noctx
+	if err != nil {
+		return fmt.Errorf("sending webhook: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook endpoint returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
