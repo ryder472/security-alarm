@@ -10,11 +10,16 @@ import (
 	"github.com/ryder472/security-alarm/internal/pkgmanager"
 )
 
-const osvBatchURL = "https://api.osv.dev/v1/querybatch"
+// OSVBatchURL is the endpoint for the OSV batch query API.
+// It is a variable (not a constant) so tests can redirect to a local server.
+var OSVBatchURL = "https://api.osv.dev/v1/querybatch"
 
 // httpClient is a shared HTTP client with a sensible timeout so that
 // network requests never hang indefinitely.
 var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+// jsonMarshal is a variable so tests can inject marshal errors.
+var jsonMarshal = json.Marshal
 
 // osvEcosystemFor maps the OS string (stored in config) to the OSV ecosystem
 // identifier used by the OSV batch query API.
@@ -120,12 +125,12 @@ func queryOSV(packages []pkgmanager.Package, ecosystem string) ([]Vulnerability,
 		}
 	}
 
-	body, err := json.Marshal(osvBatchRequest{Queries: queries})
+	body, err := jsonMarshal(osvBatchRequest{Queries: queries})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling OSV request: %w", err)
 	}
 
-	resp, err := httpClient.Post(osvBatchURL, "application/json", bytes.NewReader(body))
+	resp, err := httpClient.Post(OSVBatchURL, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("querying OSV API: %w", err)
 	}

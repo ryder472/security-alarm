@@ -2,6 +2,7 @@ package notify
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,13 +11,14 @@ import (
 	"github.com/ryder472/security-alarm/internal/pkgmanager"
 )
 
+// TestSendWebhook_NoOp verifies that SendWebhook is a no-op for empty vulns.
 func TestSendWebhook_NoOp(t *testing.T) {
-	// SendWebhook should be a no-op when there are no vulnerabilities.
 	if err := SendWebhook("http://example.invalid/hook", nil); err != nil {
 		t.Fatalf("expected no error for empty vulns, got: %v", err)
 	}
 }
 
+// TestSendWebhook_Success verifies that the vulnerability payload is POSTed correctly.
 func TestSendWebhook_Success(t *testing.T) {
 	var received Payload
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +50,7 @@ func TestSendWebhook_Success(t *testing.T) {
 	}
 }
 
+// TestSendWebhook_HTTPError verifies that a non-2xx response is treated as an error.
 func TestSendWebhook_HTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -59,3 +62,35 @@ func TestSendWebhook_HTTPError(t *testing.T) {
 		t.Fatal("expected error for HTTP 500, got nil")
 	}
 }
+
+// TestSendWebhook_NetworkError verifies that a network-level failure is propagated.
+func TestSendWebhook_NetworkError(t *testing.T) {
+	orig := httpClient
+	t.Cleanup(func() { httpClient = orig })
+	httpClient = &http.Client{Transport: errTransport{}}
+
+	vulns := []cve.Vulnerability{{ID: "CVE-2024-0001", Package: pkgmanager.Package{Name: "pkg", Version: "1.0"}}}
+	if err := SendWebhook("http://example.invalid/hook", vulns); err == nil {
+		t.Fatal("expected error for network failure, got nil")
+	}
+}
+
+// TestSendWebhook_MarshalError verifies that a JSON marshal error is propagated.
+func TestSendWebhook_MarshalError(t *testing.T) {
+	orig := jsonMarshal
+	t.Cleanup(func() { jsonMarshal = orig })
+	jsonMarshal = func(_ any) ([]byte, error) { return nil, errors.New("marshal error") }
+
+	vulns := []cve.Vulnerability{{ID: "CVE-2024-0001", Package: pkgmanager.Package{Name: "pkg", Version: "1.0"}}}
+	if err := SendWebhook("http://example.invalid/hook", vulns); err == nil {
+		t.Fatal("expected error when marshal fails, got nil")
+	}
+}
+
+// errTransport is an http.RoundTripper that always returns an error.
+type errTransport struct{}
+
+func (errTransport) RoundTrip(_ *http.Request) (*http.Response, error) {
+	return nil, errors.New("simulated network error")
+}
+

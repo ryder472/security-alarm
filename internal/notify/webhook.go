@@ -14,6 +14,9 @@ import (
 // webhook requests never hang indefinitely.
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
+// jsonMarshal is a variable so tests can inject marshal errors.
+var jsonMarshal = json.Marshal
+
 // VulnInfo is the per-vulnerability entry in the webhook payload.
 type VulnInfo struct {
 	PackageName    string `json:"package_name"`
@@ -44,7 +47,7 @@ func SendWebhook(url string, vulns []cve.Vulnerability) error {
 		}
 	}
 
-	body, err := json.Marshal(Payload{Vulnerabilities: infos})
+	body, err := jsonMarshal(Payload{Vulnerabilities: infos})
 	if err != nil {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}

@@ -21,7 +21,10 @@ a webhook URL, and write the settings to the configuration file.`,
 	RunE: runInit,
 }
 
-func runInit(_ *cobra.Command, _ []string) error {
+// goos mirrors runtime.GOOS and is a variable so tests can override it.
+var goos = runtime.GOOS
+
+func runInit(cmd *cobra.Command, _ []string) error {
 	// Detect OS
 	osName := detectOS()
 	fmt.Printf("Detected OS: %s\n", osName)
@@ -35,7 +38,7 @@ func runInit(_ *cobra.Command, _ []string) error {
 
 	// Prompt for webhook URL
 	fmt.Print("Enter webhook URL (leave blank to skip): ")
-	reader := bufio.NewReader(os.Stdin)
+	reader := bufio.NewReader(cmd.InOrStdin())
 	webhookURL, err := reader.ReadString('\n')
 	if err != nil {
 		return fmt.Errorf("reading webhook URL: %w", err)
@@ -60,11 +63,16 @@ func runInit(_ *cobra.Command, _ []string) error {
 // detectOS returns a lower-case OS identifier.
 // On Linux it reads /etc/os-release to distinguish distributions.
 func detectOS() string {
-	if runtime.GOOS != "linux" {
-		return runtime.GOOS
+	if goos != "linux" {
+		return goos
 	}
-	// Try to read the distribution ID from /etc/os-release
-	data, err := os.ReadFile("/etc/os-release")
+	return detectOSFromRelease("/etc/os-release")
+}
+
+// detectOSFromRelease parses an os-release file and returns the lower-case ID
+// value, falling back to "linux" when the file cannot be read or has no ID=.
+func detectOSFromRelease(path string) string {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "linux"
 	}

@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"io"
+
 	"github.com/spf13/cobra"
 )
 
@@ -17,6 +19,13 @@ Supported package managers: apt (Debian/Ubuntu), brew (macOS).`,
 // Execute is the entry point called from main.
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+// SetOutput redirects cobra's stdout and stderr writers. Pass nil to restore
+// defaults. Used by tests to suppress help/error output.
+func SetOutput(out, err io.Writer) {
+	rootCmd.SetOut(out)
+	rootCmd.SetErr(err)
 }
 
 func init() {

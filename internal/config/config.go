@@ -13,9 +13,15 @@ type Config struct {
 	WebhookURL     string `json:"webhook_url"`
 }
 
+// userHomeDir is a variable so tests can replace os.UserHomeDir.
+var userHomeDir = os.UserHomeDir
+
+// jsonMarshalIndent is a variable so tests can inject errors.
+var jsonMarshalIndent = json.MarshalIndent
+
 // Path returns the absolute path to the configuration file.
 func Path() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}
@@ -48,7 +54,7 @@ func Save(cfg *Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := jsonMarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
