@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -17,7 +19,7 @@ var initCmd = &cobra.Command{
 	Use:   "init",
 	Short: "Initialize the configuration file",
 	Long: `Detect the operating system and installed package manager, prompt for
-a webhook URL, and write the settings to the configuration file.`,
+a webhook URL and platform, and write the settings to the configuration file.`,
 	RunE: runInit,
 }
 
@@ -36,20 +38,39 @@ func runInit(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Printf("Detected package manager: %s\n", pm.Name())
 
+	reader := bufio.NewReader(cmd.InOrStdin())
+
 	// Prompt for webhook URL
 	fmt.Print("Enter webhook URL (leave blank to skip): ")
-	reader := bufio.NewReader(cmd.InOrStdin())
 	webhookURL, err := reader.ReadString('\n')
 	if err != nil {
 		return fmt.Errorf("reading webhook URL: %w", err)
 	}
 	webhookURL = strings.TrimSpace(webhookURL)
 
+	// Prompt for webhook type only when a URL was provided.
+	webhookType := ""
+	if webhookURL != "" {
+		fmt.Print("Select webhook type (slack/teams/discord) [generic]: ")
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("reading webhook type: %w", err)
+		}
+		webhookType = strings.TrimSpace(strings.ToLower(line))
+		if webhookType == "" {
+			webhookType = "generic"
+		}
+		if webhookType != "slack" && webhookType != "teams" && webhookType != "discord" && webhookType != "generic" {
+			return fmt.Errorf("unsupported webhook type %q: must be slack, teams, discord, or generic", webhookType)
+		}
+	}
+
 	// Persist configuration
 	cfg := &config.Config{
 		OS:             osName,
 		PackageManager: pm.Name(),
 		WebhookURL:     webhookURL,
+		WebhookType:    webhookType,
 	}
 	if err := config.Save(cfg); err != nil {
 		return fmt.Errorf("saving config: %w", err)
@@ -85,3 +106,4 @@ func detectOSFromRelease(path string) string {
 	}
 	return "linux"
 }
+

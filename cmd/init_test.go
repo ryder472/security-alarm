@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/ryder472/security-alarm/internal/config"
 )
 
 // ---- detectOSFromRelease -----------------------------------------------------
@@ -91,12 +93,14 @@ func TestDetectOS_NonLinux(t *testing.T) {
 // ---- runInit -----------------------------------------------------------------
 
 // TestRunInit_Success verifies that runInit detects the package manager, reads
-// a webhook URL from stdin, and writes the config file.
+// a webhook URL from stdin, defaults webhook type to "generic" when not provided
+// (EOF on the type prompt), and writes the config file.
 func TestRunInit_Success(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
 	c := &cobra.Command{}
+	// Provide URL only; the type prompt will hit EOF → defaults to "generic".
 	c.SetIn(strings.NewReader("https://example.com/hook\n"))
 	c.SetOut(io.Discard)
 
@@ -108,6 +112,119 @@ func TestRunInit_Success(t *testing.T) {
 	cfgPath := filepath.Join(home, ".config", "security-alarm", "config.json")
 	if _, err := os.Stat(cfgPath); err != nil {
 		t.Errorf("config file not created: %v", err)
+	}
+}
+
+// TestRunInit_WithWebhookType verifies that an explicit webhook type is stored.
+func TestRunInit_WithWebhookType(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	c := &cobra.Command{}
+	c.SetIn(strings.NewReader("https://example.com/hook\nslack\n"))
+	c.SetOut(io.Discard)
+
+	if err := runInit(c, nil); err != nil {
+		t.Fatalf("runInit() unexpected error: %v", err)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.WebhookType != "slack" {
+		t.Errorf("WebhookType = %q, want %q", cfg.WebhookType, "slack")
+	}
+}
+
+// TestRunInit_TeamsWebhookType verifies that "teams" is accepted as a valid type.
+func TestRunInit_TeamsWebhookType(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	c := &cobra.Command{}
+	c.SetIn(strings.NewReader("https://example.com/hook\nteams\n"))
+	c.SetOut(io.Discard)
+
+	if err := runInit(c, nil); err != nil {
+		t.Fatalf("runInit() unexpected error: %v", err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.WebhookType != "teams" {
+		t.Errorf("WebhookType = %q, want %q", cfg.WebhookType, "teams")
+	}
+}
+
+// TestRunInit_DiscordWebhookType verifies that "discord" is accepted as a valid type.
+func TestRunInit_DiscordWebhookType(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	c := &cobra.Command{}
+	c.SetIn(strings.NewReader("https://example.com/hook\ndiscord\n"))
+	c.SetOut(io.Discard)
+
+	if err := runInit(c, nil); err != nil {
+		t.Fatalf("runInit() unexpected error: %v", err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.WebhookType != "discord" {
+		t.Errorf("WebhookType = %q, want %q", cfg.WebhookType, "discord")
+	}
+}
+
+// TestRunInit_GenericWebhookType verifies that "generic" is accepted as a valid type.
+func TestRunInit_GenericWebhookType(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	c := &cobra.Command{}
+	c.SetIn(strings.NewReader("https://example.com/hook\ngeneric\n"))
+	c.SetOut(io.Discard)
+
+	if err := runInit(c, nil); err != nil {
+		t.Fatalf("runInit() unexpected error: %v", err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.WebhookType != "generic" {
+		t.Errorf("WebhookType = %q, want %q", cfg.WebhookType, "generic")
+	}
+}
+
+// TestRunInit_InvalidWebhookType verifies that an unsupported type returns an error.
+func TestRunInit_InvalidWebhookType(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	c := &cobra.Command{}
+	c.SetIn(strings.NewReader("https://example.com/hook\ninvalid\n"))
+	c.SetOut(io.Discard)
+
+	if err := runInit(c, nil); err == nil {
+		t.Fatal("runInit() expected error for invalid webhook type, got nil")
+	}
+}
+
+// TestRunInit_WebhookTypeReadError verifies that a read error on the type prompt
+// is returned as an error (non-EOF error).
+func TestRunInit_WebhookTypeReadError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	c := &cobra.Command{}
+	// First read (URL) succeeds; second read (type) fails with a non-EOF error.
+	c.SetIn(io.MultiReader(strings.NewReader("https://example.com/hook\n"), ioErrReader{}))
+	c.SetOut(io.Discard)
+
+	if err := runInit(c, nil); err == nil {
+		t.Fatal("runInit() expected error from webhook type read failure, got nil")
 	}
 }
 

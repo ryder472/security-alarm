@@ -11,6 +11,7 @@ type Config struct {
 	OS             string `json:"os"`
 	PackageManager string `json:"package_manager"`
 	WebhookURL     string `json:"webhook_url"`
+	WebhookType    string `json:"webhook_type,omitempty"`
 }
 
 // userHomeDir is a variable so tests can replace os.UserHomeDir.

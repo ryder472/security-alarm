@@ -75,7 +75,7 @@ func runDetection(_ *cobra.Command, _ []string) error {
 	// Send webhook notification
 	if cfg.WebhookURL != "" {
 		fmt.Println("Sending webhook notification...")
-		if err := notify.SendWebhook(cfg.WebhookURL, deduped); err != nil {
+		if err := notify.Send(cfg.WebhookType, cfg.WebhookURL, deduped); err != nil {
 			return fmt.Errorf("sending webhook: %w", err)
 		}
 		fmt.Println("Webhook notification sent.")
