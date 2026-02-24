@@ -14,6 +14,7 @@ import (
 
 	"github.com/ryder472/security-alarm/internal/config"
 	"github.com/ryder472/security-alarm/internal/cve"
+	"github.com/ryder472/security-alarm/internal/notify"
 )
 
 // ---- helpers -----------------------------------------------------------------
@@ -27,20 +28,45 @@ func writeConfig(t *testing.T, home string, cfg *config.Config) {
 	}
 }
 
-// newOSVHandler returns an HTTP handler that answers OSV batch queries with
-// a single vulnerability per package when statusCode is 200.
-func newOSVHandler(statusCode int, vulnID string) http.HandlerFunc {
+// newOSVHandler returns an HTTP handler that answers OSV batch queries.
+// When statusCode is 200 it returns one vulnerability per package with the
+// given vulnID. If fixedVersion is non-empty the response also includes
+// affected data so that extractFixedVersion can extract it.
+func newOSVHandler(statusCode int, vulnID, fixedVersion string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(statusCode)
 		if statusCode != http.StatusOK {
 			return
 		}
 		var req struct {
-			Queries []json.RawMessage `json:"queries"`
+			Queries []struct {
+				Package struct {
+					Name      string `json:"name"`
+					Ecosystem string `json:"ecosystem"`
+				} `json:"package"`
+			} `json:"queries"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		type event struct {
+			Introduced string `json:"introduced,omitempty"`
+			Fixed       string `json:"fixed,omitempty"`
+		}
+		type rangeEntry struct {
+			Type   string  `json:"type"`
+			Events []event `json:"events"`
+		}
+		type affectedPkg struct {
+			Name      string `json:"name"`
+			Ecosystem string `json:"ecosystem"`
+		}
+		type affected struct {
+			Package affectedPkg  `json:"package"`
+			Ranges  []rangeEntry `json:"ranges"`
+		}
 		type vuln struct {
-			ID string `json:"id"`
+			ID       string     `json:"id"`
+			Affected []affected `json:"affected"`
 		}
 		type result struct {
 			Vulns []vuln `json:"vulns"`
@@ -48,9 +74,24 @@ func newOSVHandler(statusCode int, vulnID string) http.HandlerFunc {
 		type resp struct {
 			Results []result `json:"results"`
 		}
+
 		results := make([]result, len(req.Queries))
-		for i := range results {
-			results[i] = result{Vulns: []vuln{{ID: vulnID}}}
+		for i, q := range req.Queries {
+			var aff []affected
+			if fixedVersion != "" {
+				aff = []affected{
+					{
+						Package: affectedPkg{Name: q.Package.Name, Ecosystem: q.Package.Ecosystem},
+						Ranges: []rangeEntry{
+							{
+								Type:   "ECOSYSTEM",
+								Events: []event{{Introduced: "0"}, {Fixed: fixedVersion}},
+							},
+						},
+					},
+				}
+			}
+			results[i] = result{Vulns: []vuln{{ID: vulnID, Affected: aff}}}
 		}
 		_ = json.NewEncoder(w).Encode(resp{Results: results})
 	}
@@ -62,6 +103,35 @@ func withCVEServer(t *testing.T, srv *httptest.Server) {
 	orig := cve.OSVBatchURL
 	t.Cleanup(func() { cve.OSVBatchURL = orig })
 	cve.OSVBatchURL = srv.URL
+}
+
+// ---- remediationMsg ----------------------------------------------------------
+
+// TestRemediationMsg verifies the human-readable upgrade instructions for
+// each supported package manager and both the "fixed version known" and
+// "fixed version unknown" cases.
+func TestRemediationMsg(t *testing.T) {
+	tests := []struct {
+		pmName       string
+		pkgName      string
+		fixedVersion string
+		want         string
+	}{
+		{"apt", "openssl", "1.1.1g", "sudo apt-get install openssl=1.1.1g"},
+		{"apt", "curl", "", "sudo apt-get upgrade curl"},
+		{"brew", "openssl", "3.3.1", "brew upgrade openssl"},
+		{"brew", "curl", "", "brew upgrade curl"},
+		{"unknown", "pkg", "2.0", "upgrade pkg to 2.0"},
+		{"unknown", "pkg", "", "upgrade pkg"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.pmName+"_"+tc.pkgName, func(t *testing.T) {
+			if got := remediationMsg(tc.pmName, tc.pkgName, tc.fixedVersion); got != tc.want {
+				t.Errorf("remediationMsg(%q, %q, %q) = %q, want %q",
+					tc.pmName, tc.pkgName, tc.fixedVersion, got, tc.want)
+			}
+		})
+	}
 }
 
 // ---- runDetection ------------------------------------------------------------
@@ -111,7 +181,7 @@ func TestRunDetection_ListInstalledFails(t *testing.T) {
 func TestRunDetection_CVECheckFails(t *testing.T) {
 	home := t.TempDir()
 
-	srv := httptest.NewServer(newOSVHandler(http.StatusInternalServerError, ""))
+	srv := httptest.NewServer(newOSVHandler(http.StatusInternalServerError, "", ""))
 	defer srv.Close()
 	withCVEServer(t, srv)
 
@@ -145,10 +215,11 @@ func TestRunDetection_NoVulnerabilities(t *testing.T) {
 
 // TestRunDetection_VulnsFoundNoWebhook verifies that runDetection prints
 // vulnerabilities and returns nil when no webhook URL is configured.
+// The OSV server returns no fixed-version info → exercises the "no fixedVersion" branch.
 func TestRunDetection_VulnsFoundNoWebhook(t *testing.T) {
 	home := t.TempDir()
 
-	srv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999"))
+	srv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999", ""))
 	defer srv.Close()
 	withCVEServer(t, srv)
 
@@ -168,18 +239,41 @@ func TestRunDetection_VulnsFoundNoWebhook(t *testing.T) {
 	}
 }
 
+// TestRunDetection_VulnsWithFixedVersion verifies that runDetection prints the
+// upgrade version and exercises the "fixedVersion != empty" print branch.
+func TestRunDetection_VulnsWithFixedVersion(t *testing.T) {
+	home := t.TempDir()
+
+	srv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999", "5.2-1ubuntu1"))
+	defer srv.Close()
+	withCVEServer(t, srv)
+
+	dir := t.TempDir()
+	outFile := filepath.Join(dir, "apt.out")
+	_ = os.WriteFile(outFile, []byte("bash/focal 5.0 amd64 [installed]\n"), 0o644)
+	script := fmt.Sprintf("#!/bin/sh\ncat %s\nexit 0\n", outFile)
+	_ = os.WriteFile(filepath.Join(dir, "apt"), []byte(script), 0o755)
+	t.Setenv("PATH", fmt.Sprintf("%s:%s", dir, os.Getenv("PATH")))
+
+	writeConfig(t, home, &config.Config{OS: "ubuntu", PackageManager: "apt"})
+
+	if err := runDetection(&cobra.Command{}, nil); err != nil {
+		t.Fatalf("runDetection() unexpected error: %v", err)
+	}
+}
+
 // TestRunDetection_VulnsFoundWithWebhook verifies that runDetection sends a
-// webhook notification when a URL is configured and vulnerabilities are found.
+// webhook notification containing fixed_version and remediation when configured.
 func TestRunDetection_VulnsFoundWithWebhook(t *testing.T) {
 	home := t.TempDir()
 
-	osvSrv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999"))
+	osvSrv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999", "5.2-1ubuntu1"))
 	defer osvSrv.Close()
 	withCVEServer(t, osvSrv)
 
-	webhookCalled := false
+	var received notify.Payload
 	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		webhookCalled = true
+		_ = json.NewDecoder(r.Body).Decode(&received)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer hookSrv.Close()
@@ -198,8 +292,17 @@ func TestRunDetection_VulnsFoundWithWebhook(t *testing.T) {
 	if err := runDetection(c, nil); err != nil {
 		t.Fatalf("runDetection() unexpected error: %v", err)
 	}
-	if !webhookCalled {
-		t.Error("runDetection() did not call the webhook")
+
+	if len(received.Vulnerabilities) != 1 {
+		t.Fatalf("webhook payload has %d vulns, want 1", len(received.Vulnerabilities))
+	}
+	got := received.Vulnerabilities[0]
+	if got.FixedVersion != "5.2-1ubuntu1" {
+		t.Errorf("webhook FixedVersion = %q, want %q", got.FixedVersion, "5.2-1ubuntu1")
+	}
+	wantRemediation := "sudo apt-get install bash=5.2-1ubuntu1"
+	if got.Remediation != wantRemediation {
+		t.Errorf("webhook Remediation = %q, want %q", got.Remediation, wantRemediation)
 	}
 }
 
@@ -208,7 +311,7 @@ func TestRunDetection_VulnsFoundWithWebhook(t *testing.T) {
 func TestRunDetection_WebhookFails(t *testing.T) {
 	home := t.TempDir()
 
-	osvSrv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999"))
+	osvSrv := httptest.NewServer(newOSVHandler(http.StatusOK, "CVE-2024-9999", ""))
 	defer osvSrv.Close()
 	withCVEServer(t, osvSrv)
 

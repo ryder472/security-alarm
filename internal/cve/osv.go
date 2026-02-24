@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ryder472/security-alarm/internal/pkgmanager"
@@ -44,9 +46,11 @@ func osvEcosystemFor(os string) string {
 
 // Vulnerability describes a single CVE/vulnerability affecting a package.
 type Vulnerability struct {
-	ID      string
-	Summary string
-	Package pkgmanager.Package
+	ID           string
+	Summary      string
+	FixedVersion string // Minimum version that fixes the vulnerability; empty if unknown.
+	Remediation  string // Human-readable upgrade instruction; set by the caller.
+	Package      pkgmanager.Package
 }
 
 // ---- OSV API request / response types ----------------------------------------
@@ -65,9 +69,29 @@ type osvBatchRequest struct {
 	Queries []osvQuery `json:"queries"`
 }
 
+// osvRangeEvent is one item in a version range – either an "introduced" or
+// "fixed" event.
+type osvRangeEvent struct {
+	Introduced string `json:"introduced,omitempty"`
+	Fixed      string `json:"fixed,omitempty"`
+}
+
+// osvAffectedRange is one range entry inside an affected record.
+type osvAffectedRange struct {
+	Type   string          `json:"type"`
+	Events []osvRangeEvent `json:"events"`
+}
+
+// osvAffected carries package-specific affected version information.
+type osvAffected struct {
+	Package osvPackage         `json:"package"`
+	Ranges  []osvAffectedRange `json:"ranges"`
+}
+
 type osvVuln struct {
-	ID      string `json:"id"`
-	Summary string `json:"summary"`
+	ID       string        `json:"id"`
+	Summary  string        `json:"summary"`
+	Affected []osvAffected `json:"affected"`
 }
 
 type osvResult struct {
@@ -114,6 +138,33 @@ func Check(packages []pkgmanager.Package, os string) ([]Vulnerability, error) {
 	return all, nil
 }
 
+// Deduplicate reduces vulns to at most one entry per package name. When a
+// package appears multiple times the entry with the highest FixedVersion is
+// kept, since upgrading to that version resolves all lower-version CVEs for
+// that package. The relative order of first occurrences is preserved.
+// Note: CVE IDs and summaries from other entries for the same package are not
+// retained; only the entry requiring the highest upgrade version is surfaced.
+func Deduplicate(vulns []Vulnerability) []Vulnerability {
+	// First pass: find the best (highest fixed version) entry per package.
+	best := make(map[string]Vulnerability, len(vulns))
+	for _, v := range vulns {
+		if existing, ok := best[v.Package.Name]; !ok || compareVersions(v.FixedVersion, existing.FixedVersion) > 0 {
+			best[v.Package.Name] = v
+		}
+	}
+	// Second pass: emit in first-occurrence order, using the best entry.
+	seen := make(map[string]bool, len(best))
+	result := make([]Vulnerability, 0, len(best))
+	for _, v := range vulns {
+		name := v.Package.Name
+		if !seen[name] {
+			seen[name] = true
+			result = append(result, best[name])
+		}
+	}
+	return result
+}
+
 // queryOSV sends a single batch request for the given packages and returns
 // the matching vulnerabilities.
 func queryOSV(packages []pkgmanager.Package, ecosystem string) ([]Vulnerability, error) {
@@ -152,11 +203,81 @@ func queryOSV(packages []pkgmanager.Package, ecosystem string) ([]Vulnerability,
 		}
 		for _, v := range result.Vulns {
 			vulns = append(vulns, Vulnerability{
-				ID:      v.ID,
-				Summary: v.Summary,
-				Package: packages[i],
+				ID:           v.ID,
+				Summary:      v.Summary,
+				FixedVersion: extractFixedVersion(v, packages[i].Name, ecosystem),
+				Package:      packages[i],
 			})
 		}
 	}
 	return vulns, nil
+}
+
+// extractFixedVersion returns the first "fixed" version found for the given
+// package name and ecosystem in the vulnerability's affected list.
+// Returns "" when no fixed version information is available.
+func extractFixedVersion(v osvVuln, pkgName, ecosystem string) string {
+	for _, aff := range v.Affected {
+		if !strings.EqualFold(aff.Package.Name, pkgName) {
+			continue
+		}
+		if !strings.EqualFold(aff.Package.Ecosystem, ecosystem) {
+			continue
+		}
+		for _, r := range aff.Ranges {
+			for _, ev := range r.Events {
+				if ev.Fixed != "" {
+					return ev.Fixed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// compareVersions compares two version strings. Returns a negative number when
+// a < b, zero when a == b, and a positive number when a > b. Segments are
+// separated by '.', '-', ':', or '~'; each segment is compared numerically
+// when both sides consist entirely of digits, otherwise lexicographically.
+// An empty string sorts below any non-empty string.
+func compareVersions(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return -1
+	}
+	if b == "" {
+		return 1
+	}
+	aSeg := versionSegments(a)
+	bSeg := versionSegments(b)
+	limit := len(aSeg)
+	if len(bSeg) < limit {
+		limit = len(bSeg)
+	}
+	for i := 0; i < limit; i++ {
+		if c := compareSegment(aSeg[i], bSeg[i]); c != 0 {
+			return c
+		}
+	}
+	return len(aSeg) - len(bSeg)
+}
+
+// versionSegments splits a version string at '.', '-', ':', and '~'.
+func versionSegments(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool {
+		return r == '.' || r == '-' || r == ':' || r == '~'
+	})
+}
+
+// compareSegment compares two version segments. When both are all-digit they
+// are compared as integers; otherwise they are compared lexicographically.
+func compareSegment(a, b string) int {
+	aNum, aErr := strconv.Atoi(a)
+	bNum, bErr := strconv.Atoi(b)
+	if aErr == nil && bErr == nil {
+		return aNum - bNum
+	}
+	return strings.Compare(a, b)
 }

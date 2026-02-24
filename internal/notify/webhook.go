@@ -23,6 +23,8 @@ type VulnInfo struct {
 	PackageVersion string `json:"package_version"`
 	CVEID          string `json:"cve_id"`
 	Summary        string `json:"summary"`
+	FixedVersion   string `json:"fixed_version,omitempty"`
+	Remediation    string `json:"remediation,omitempty"`
 }
 
 // Payload is the JSON body sent to the webhook URL.
@@ -44,6 +46,8 @@ func SendWebhook(url string, vulns []cve.Vulnerability) error {
 			PackageVersion: v.Package.Version,
 			CVEID:          v.ID,
 			Summary:        v.Summary,
+			FixedVersion:   v.FixedVersion,
+			Remediation:    v.Remediation,
 		}
 	}
 

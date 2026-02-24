@@ -53,19 +53,52 @@ func runDetection(_ *cobra.Command, _ []string) error {
 		return nil
 	}
 
-	fmt.Printf("Found %d vulnerabilities:\n", len(vulns))
-	for _, v := range vulns {
-		fmt.Printf("  [%s] %s %s – %s\n", v.ID, v.Package.Name, v.Package.Version, v.Summary)
+	// Deduplicate to one entry per package (keep the highest fixed version).
+	deduped := cve.Deduplicate(vulns)
+
+	// Enrich with remediation instructions and print.
+	fmt.Printf("Found %d CVE(s) affecting %d package(s):\n", len(vulns), len(deduped))
+	for i := range deduped {
+		deduped[i].Remediation = remediationMsg(pm.Name(), deduped[i].Package.Name, deduped[i].FixedVersion)
+		if deduped[i].FixedVersion != "" {
+			fmt.Printf("  [%s] %s %s → %s – %s\n",
+				deduped[i].ID, deduped[i].Package.Name, deduped[i].Package.Version,
+				deduped[i].FixedVersion, deduped[i].Summary)
+		} else {
+			fmt.Printf("  [%s] %s %s – %s\n",
+				deduped[i].ID, deduped[i].Package.Name, deduped[i].Package.Version,
+				deduped[i].Summary)
+		}
+		fmt.Printf("    Remediation: %s\n", deduped[i].Remediation)
 	}
 
 	// Send webhook notification
 	if cfg.WebhookURL != "" {
 		fmt.Println("Sending webhook notification...")
-		if err := notify.SendWebhook(cfg.WebhookURL, vulns); err != nil {
+		if err := notify.SendWebhook(cfg.WebhookURL, deduped); err != nil {
 			return fmt.Errorf("sending webhook: %w", err)
 		}
 		fmt.Println("Webhook notification sent.")
 	}
 
 	return nil
+}
+
+// remediationMsg returns a human-readable upgrade instruction for the given
+// package manager, package name, and (optional) fixed version.
+func remediationMsg(pmName, pkgName, fixedVersion string) string {
+	switch pmName {
+	case "apt":
+		if fixedVersion != "" {
+			return fmt.Sprintf("sudo apt-get install %s=%s", pkgName, fixedVersion)
+		}
+		return fmt.Sprintf("sudo apt-get upgrade %s", pkgName)
+	case "brew":
+		return fmt.Sprintf("brew upgrade %s", pkgName)
+	default:
+		if fixedVersion != "" {
+			return fmt.Sprintf("upgrade %s to %s", pkgName, fixedVersion)
+		}
+		return fmt.Sprintf("upgrade %s", pkgName)
+	}
 }

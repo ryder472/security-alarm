@@ -18,7 +18,8 @@ func TestSendWebhook_NoOp(t *testing.T) {
 	}
 }
 
-// TestSendWebhook_Success verifies that the vulnerability payload is POSTed correctly.
+// TestSendWebhook_Success verifies that the vulnerability payload is POSTed correctly,
+// including the new fixed_version and remediation fields.
 func TestSendWebhook_Success(t *testing.T) {
 	var received Payload
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,9 +33,11 @@ func TestSendWebhook_Success(t *testing.T) {
 
 	vulns := []cve.Vulnerability{
 		{
-			ID:      "CVE-2024-1234",
-			Summary: "A test vulnerability",
-			Package: pkgmanager.Package{Name: "openssl", Version: "1.1.1"},
+			ID:           "CVE-2024-1234",
+			Summary:      "A test vulnerability",
+			FixedVersion: "1.1.1g",
+			Remediation:  "sudo apt-get install openssl=1.1.1g",
+			Package:      pkgmanager.Package{Name: "openssl", Version: "1.1.1"},
 		},
 	}
 
@@ -47,6 +50,12 @@ func TestSendWebhook_Success(t *testing.T) {
 	got := received.Vulnerabilities[0]
 	if got.CVEID != "CVE-2024-1234" || got.PackageName != "openssl" {
 		t.Errorf("unexpected payload entry: %+v", got)
+	}
+	if got.FixedVersion != "1.1.1g" {
+		t.Errorf("FixedVersion = %q, want %q", got.FixedVersion, "1.1.1g")
+	}
+	if got.Remediation != "sudo apt-get install openssl=1.1.1g" {
+		t.Errorf("Remediation = %q, want %q", got.Remediation, "sudo apt-get install openssl=1.1.1g")
 	}
 }
 
