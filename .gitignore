@@ -1,0 +1,11 @@
+# Build output
+security-alarm
+
+# Go module cache
+vendor/
+
+# Editor directories
+.idea/
+.vscode/
+*.swp
+*.swo
