@@ -1,9 +1,6 @@
 {
   "name": "security-alarm Dev Container",
   "image": "mcr.microsoft.com/devcontainers/go:1-1.21-bullseye",
-  "features": {
-    "ghcr.io/devcontainers/features/common-utils:2": {}
-  },
   "postCreateCommand": "go mod download",
   "customizations": {
     "vscode": {
